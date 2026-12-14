@@ -1,0 +1,4 @@
+numpy>=1.24
+sounddevice>=0.4.6
+PyYAML>=6.0
+ai-edge-litert>=1.2   # TensorFlow Lite runtime (runs the YAMNet sound classifier)

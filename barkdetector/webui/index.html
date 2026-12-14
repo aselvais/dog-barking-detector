@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bark monitor</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23257de0'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Bark monitor</h1>
+    <span id="status-pill" class="pill" role="status"><span class="dot"></span><span class="txt">Connecting…</span></span>
+  </div>
+  <nav class="tabs" role="tablist">
+    <a href="#live" role="tab" data-tab="live">Live</a>
+    <a href="#log" role="tab" data-tab="log">Log</a>
+    <a href="#reports" role="tab" data-tab="reports">Reports</a>
+  </nav>
+</header>
+
+<main>
+  <!-- ============================================================ LIVE -->
+  <section id="tab-live" class="tab" hidden>
+    <div id="live-off" class="notice" hidden>
+      The live view is shown when the dashboard is started by the detector itself (<code>bark run</code>).
+      This one was started with <code>bark web</code>: the Log and Reports tabs work, using the data in this database.
+    </div>
+    <div id="mic-alert" class="alert critical" role="alert" hidden>
+      <span class="icon" aria-hidden="true">!</span>
+      <div><strong>The microphone delivers pure silence.</strong> On a Mac, give the app you run <code>bark</code> in
+        access in System Settings › Privacy &amp; Security › Microphone, then restart it. Check with <code>bark mic-test</code>.</div>
+    </div>
+
+    <div class="tiles" id="live-tiles">
+      <div class="tile">
+        <div class="tile-label">Sound level now</div>
+        <div class="tile-value"><span id="now-level">–</span><span class="unit">dB(A)</span></div>
+        <div class="tile-sub" id="now-top">&nbsp;</div>
+      </div>
+      <div class="tile" id="now-state-tile">
+        <div class="tile-label">Status</div>
+        <div class="tile-value state" id="now-state">–</div>
+        <div class="tile-sub" id="now-state-sub">&nbsp;</div>
+      </div>
+      <div class="tile">
+        <div class="tile-label">Today</div>
+        <div id="today-dogs" class="today-dogs"></div>
+      </div>
+      <div class="tile">
+        <div class="tile-label">Last bark</div>
+        <div class="tile-value small" id="last-ago">–</div>
+        <div class="tile-sub" id="last-sub">&nbsp;</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Sound level <span class="muted">· last 10 minutes</span></h2>
+        <div class="legend" id="level-legend"></div>
+      </div>
+      <div class="chart" id="level-chart"></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Dog score <span class="muted">· how sure the detector is that it hears a dog</span></h2>
+        <div class="legend" id="score-legend"></div>
+      </div>
+      <div class="chart" id="score-chart"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Latest events</h2><a href="#log" class="link">Full log →</a></div>
+      <div class="table-wrap"><table class="data" id="recent-table"></table></div>
+    </div>
+    <p class="foot muted" id="live-foot"></p>
+  </section>
+
+  <!-- ============================================================ LOG -->
+  <section id="tab-log" class="tab" hidden>
+    <form class="filters" id="log-filters">
+      <label>From <input type="date" name="from"></label>
+      <label>To <input type="date" name="to"></label>
+      <label>Dog <select name="dog" id="log-dog"></select></label>
+      <label>Peak ≥ <input type="number" name="min_db" min="0" max="140" step="1" placeholder="dB" class="num"></label>
+      <label class="check"><input type="checkbox" name="night" value="1"> Night only</label>
+      <label class="check"><input type="checkbox" name="unlabelled" value="1"> Not labelled yet</label>
+      <label>Sort <select name="sort">
+        <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+        <option value="loudest">Loudest first</option><option value="longest">Longest first</option>
+        <option value="most_barks">Most barks first</option>
+      </select></label>
+      <button type="button" class="ghost" id="log-reset">Reset</button>
+      <a class="button ghost" id="log-export" href="#">Export CSV</a>
+    </form>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 id="log-count">Events</h2>
+        <div class="pager"><button class="ghost" id="log-prev">← Newer</button><span id="log-page"></span><button class="ghost" id="log-next">Older →</button></div>
+      </div>
+      <div class="table-wrap"><table class="data" id="log-table"></table></div>
+    </div>
+
+    <div class="card" id="train-card">
+      <div class="card-head"><h2>Teach it which dog is which</h2></div>
+      <p class="muted">Play a clip, then pick the right dog in the <b>Label</b> column. With at least 3 labelled clips per
+        dog (and a few “Not a dog” if there are false alarms), train the model: every event is then re-identified.</p>
+      <div class="train-row">
+        <div id="label-counts" class="label-counts"></div>
+        <button id="train-btn" class="primary">Train dog model</button>
+      </div>
+      <pre id="train-out" hidden></pre>
+    </div>
+  </section>
+
+  <!-- ============================================================ REPORTS -->
+  <section id="tab-reports" class="tab" hidden>
+    <div class="filters" id="rep-filters">
+      <div class="seg" id="rep-range" role="group" aria-label="Period">
+        <button data-days="1">Today</button><button data-days="7">7 days</button>
+        <button data-days="30">30 days</button><button data-days="90">90 days</button>
+        <button data-days="3650">All</button>
+      </div>
+      <label>From <input type="date" id="rep-from"></label>
+      <label>To <input type="date" id="rep-to"></label>
+      <div class="seg" id="rep-metric" role="group" aria-label="Measure">
+        <button data-metric="episodes">Events</button><button data-metric="barks">Barks</button>
+        <button data-metric="minutes">Minutes</button>
+      </div>
+      <button type="button" class="ghost" onclick="window.print()">Print / PDF</button>
+      <a class="button ghost" id="rep-export" href="#">Export CSV</a>
+    </div>
+
+    <div class="print-title" id="rep-title"></div>
+    <div class="tiles dogs" id="rep-tiles"></div>
+
+    <div class="card">
+      <div class="card-head"><h2 id="daily-title">Per day</h2><div class="legend" id="daily-legend"></div></div>
+      <div class="chart" id="daily-chart"></div>
+      <details><summary>Show as table</summary><div class="table-wrap"><table class="data" id="daily-table"></table></div></details>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2 id="hourly-title">Time of day</h2><div class="legend" id="hourly-legend"></div></div>
+        <div class="chart" id="hourly-chart"></div>
+        <details><summary>Show as table</summary><div class="table-wrap"><table class="data" id="hourly-table"></table></div></details>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2 id="heat-title">Weekday × hour</h2><div class="legend" id="heat-legend"></div></div>
+        <div class="chart" id="heat-chart"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Loudest events</h2></div>
+      <div class="table-wrap"><table class="data" id="loudest-table"></table></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Longest events</h2></div>
+      <div class="table-wrap"><table class="data" id="longest-table"></table></div>
+    </div>
+    <p class="foot muted" id="rep-foot"></p>
+  </section>
+</main>
+
+<div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+<audio id="player" preload="none"></audio>
+<script src="app.js"></script>
+</body>
+</html>

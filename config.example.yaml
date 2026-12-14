@@ -1,0 +1,46 @@
+# Dog bark detector configuration. Copy to config.yaml and adjust.
+# Every option and its default is documented in barkdetector/config.py.
+
+audio:
+  # Input device: null = default. Use an index or part of the name from:
+  #   python -m barkdetector devices
+  device: null
+  samplerate: 48000        # 16000, 32000 or 48000
+  channels: 1              # 2 = stereo mic / two mics (direction helps tell the dogs apart)
+  # dB(A) = measured digital level + this offset. Set it with:
+  #   python -m barkdetector calibrate --reference <reading of a phone/real sound meter>
+  calibration_offset_db: 100.0
+
+detection:
+  method: yamnet           # yamnet (AI, recommended) or energy (loudness only)
+  score_threshold: 0.30    # raise (0.4-0.5) if you get false alarms, lower (0.2) if barks are missed
+  min_level_db: 45.0       # ignore anything quieter than this, dB(A)
+  merge_gap_s: 4.0         # barks closer than this are one episode
+  max_episode_s: 60.0      # long barking sessions are logged in chunks of this length
+  min_windows: 1           # 2 = ignore isolated single detections
+
+# Your two neighbours' dogs. The ids are used in the log; names are free text.
+dogs:
+  - id: dog_a
+    name: "Dog A (left neighbour)"
+  - id: dog_b
+    name: "Dog B (right neighbour)"
+
+identification:
+  min_confidence: 0.6      # below this the dog is logged as "unknown"
+  direction_weight: 3.0    # importance of left/right direction (only with channels: 2)
+
+storage:
+  db_path: data/barks.db   # SQLite database: the bark log and your labels
+  clips_dir: data/clips
+  save_clips: true
+  keep_clips_days: 60      # 0 = keep forever (labelled clips are always kept)
+
+web:
+  enabled: true            # web dashboard started by `bark run`: http://<this computer>:8080
+  host: "0.0.0.0"          # "0.0.0.0" = open from your phone/laptop too; "127.0.0.1" = this computer only
+  port: 8080
+
+report:
+  night_start: "22:00"
+  night_end: "07:00"

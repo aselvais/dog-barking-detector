@@ -1,0 +1,18 @@
+[Unit]
+Description=Dog bark detector
+After=sound.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+SupplementaryGroups=audio
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/.venv/bin/python -m barkdetector -c __DIR__/config.yaml run
+Restart=always
+RestartSec=10
+Nice=-5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
