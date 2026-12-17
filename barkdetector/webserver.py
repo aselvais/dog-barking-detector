@@ -13,9 +13,13 @@ import json
 import logging
 import mimetypes
 import queue
+import shutil
 import socket
+import sqlite3
+import tempfile
 import threading
 import time
+import zipfile
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,11 +30,13 @@ from . import __version__, logbook
 from .config import Config
 from .identify import NOT_A_DOG
 from .live import LiveState
+from .sounds import CATEGORIES, CATEGORY_NAMES
 
 log = logging.getLogger("barkdetector")
 
 UI_DIR = Path(__file__).parent / "webui"
 MIXED = "mixed"
+MAX_UPLOAD = 4 << 30  # 4 GB: a backup with months of clips
 NON_DOGS = (NOT_A_DOG, MIXED)
 SORTS = {"newest": "e.start_time DESC", "oldest": "e.start_time ASC", "loudest": "e.peak_dba DESC",
          "longest": "e.duration_s DESC", "most_barks": "e.barks DESC"}
@@ -117,11 +123,30 @@ def _episode_filters(qs: dict) -> tuple[str, list]:
     return " AND ".join(where), args
 
 
+def _sound_filters(qs: dict) -> tuple[str, list]:
+    where, args = ["1=1"], []
+    for key, op in (("from", ">="), ("to", "<=")):
+        if _one(qs, key):
+            where.append(f"date {op} ?")
+            args.append(date.fromisoformat(_one(qs, key)).isoformat())
+    if _one(qs, "category"):
+        where.append("category = ?")
+        args.append(_one(qs, "category"))
+    if _one(qs, "sound"):
+        where.append("sound LIKE ?")
+        args.append(f"%{_one(qs, 'sound')}%")
+    if _one(qs, "min_db"):
+        where.append("peak_dba >= ?")
+        args.append(float(_one(qs, "min_db")))
+    return " AND ".join(where), args
+
+
 class Api:
     def __init__(self, cfg: Config, live: LiveState | None):
         self.cfg, self.live = cfg, live
         self.db = cfg.path("storage", "db_path")
         self.clips = cfg.path("storage", "clips_dir").resolve()
+        self.model = cfg.path("identification", "model_path")
         self.training = _Training()
         logbook.connect(self.db).close()  # create the database if needed
 
@@ -142,6 +167,8 @@ class Api:
             "model_date": datetime.fromtimestamp(model.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
             if model.exists() else None,
             "today": date.today().isoformat(),
+            "sound_categories": [{"id": c, "name": CATEGORY_NAMES[c]} for c in CATEGORIES],
+            "record_sounds": bool(self.cfg["storage"]["record_sounds"]),
         }
 
     def live_snapshot(self, qs: dict) -> dict:
@@ -208,9 +235,56 @@ class Api:
                 """SELECT e.*, l.label FROM episodes e LEFT JOIN labels l ON l.clip = e.clip
                     WHERE e.date >= ? AND e.date <= ? AND e.dog NOT IN (?, ?)
                     ORDER BY e.duration_s DESC LIMIT 10""", args)]
+            sargs = (frm, to)
+            sound_daily = [dict(r) for r in c.execute(
+                """SELECT date, category, COUNT(*) AS events, ROUND(SUM(duration_s)/60.0, 2) AS minutes
+                   FROM sound_events WHERE date >= ? AND date <= ? GROUP BY date, category""", sargs)]
+            sound_hourly = [dict(r) for r in c.execute(
+                """SELECT hour, category, COUNT(*) AS events, ROUND(SUM(duration_s)/60.0, 2) AS minutes
+                   FROM sound_events WHERE date >= ? AND date <= ? GROUP BY hour, category""", sargs)]
+            sound_types = [dict(r) for r in c.execute(
+                """SELECT sound, category, COUNT(*) AS events, ROUND(SUM(duration_s)/60.0, 2) AS minutes,
+                   MAX(peak_dba) AS max_peak, ROUND(AVG(avg_dba), 1) AS avg_dba,
+                   COUNT(DISTINCT date) AS days, MAX(start_time) AS last
+                   FROM sound_events WHERE date >= ? AND date <= ?
+                   GROUP BY sound ORDER BY minutes DESC LIMIT 40""", sargs)]
         days = (date.fromisoformat(to) - date.fromisoformat(frm)).days + 1
         return {"from": frm, "to": to, "days": days, "totals": totals, "daily": daily, "hourly": hourly,
-                "heatmap": heat, "loudest": loudest, "longest": longest}
+                "heatmap": heat, "loudest": loudest, "longest": longest,
+                "sound_daily": sound_daily, "sound_hourly": sound_hourly, "sound_types": sound_types}
+
+    def day(self, qs: dict) -> dict:
+        """One day, minute by minute: barks per dog and sounds per category."""
+        day = date.fromisoformat(_one(qs, "date") or date.today().isoformat()).isoformat()
+        with self.conn() as c:
+            minutes = [dict(r) for r in c.execute(
+                """SELECT CAST(substr(time, 1, 2) AS INTEGER) * 60 + CAST(substr(time, 4, 2) AS INTEGER) AS m,
+                   dog, COUNT(*) AS episodes, SUM(barks) AS barks, ROUND(SUM(duration_s), 1) AS seconds,
+                   MAX(peak_dba) AS max_peak
+                   FROM episodes WHERE date = ? AND dog NOT IN (?, ?) GROUP BY m, dog""", (day, *NON_DOGS))]
+            sounds = [dict(r) for r in c.execute(
+                """SELECT hour, category, COUNT(*) AS events, ROUND(SUM(duration_s), 1) AS seconds
+                   FROM sound_events WHERE date = ? GROUP BY hour, category""", (day,))]
+            top_sounds = [dict(r) for r in c.execute(
+                """SELECT sound, category, COUNT(*) AS events, ROUND(SUM(duration_s), 1) AS seconds,
+                   MAX(peak_dba) AS max_peak FROM sound_events WHERE date = ?
+                   GROUP BY sound ORDER BY seconds DESC LIMIT 15""", (day,))]
+            first = c.execute("SELECT MIN(d) FROM (SELECT MIN(date) AS d FROM episodes "
+                              "UNION ALL SELECT MIN(date) FROM sound_events)").fetchone()[0]
+        return {"date": day, "minutes": minutes, "sounds": sounds, "top_sounds": top_sounds,
+                "first_date": first, "today": date.today().isoformat()}
+
+    def sounds(self, qs: dict) -> dict:
+        """The sound event log, newest first."""
+        w, args = _sound_filters(qs)
+        limit = max(1, min(500, int(_one(qs, "limit", "50"))))
+        offset = max(0, int(_one(qs, "offset", "0")))
+        with self.conn() as c:
+            total = c.execute(f"SELECT COUNT(*) FROM sound_events WHERE {w}", args).fetchone()[0]
+            rows = [dict(r) for r in c.execute(
+                f"SELECT * FROM sound_events WHERE {w} ORDER BY start_time DESC LIMIT ? OFFSET ?",
+                [*args, limit, offset])]
+        return {"total": total, "rows": rows, "limit": limit, "offset": offset}
 
     def train_state(self, qs: dict) -> dict:
         st = self.training.state()
@@ -218,6 +292,16 @@ class Api:
             st["labels"] = {r["label"]: r["n"] for r in c.execute(
                 "SELECT label, COUNT(*) AS n FROM labels GROUP BY label")}
         return st
+
+    def export_sounds_csv(self, qs: dict) -> str:
+        where, args = _sound_filters(qs)
+        with self.conn() as c:
+            cur = c.execute(f"SELECT * FROM sound_events WHERE {where} ORDER BY start_time", args)
+            out = io.StringIO()
+            w = csv.writer(out)
+            w.writerow([d[0] for d in cur.description])
+            w.writerows(cur.fetchall())
+        return out.getvalue()
 
     def export_csv(self, qs: dict) -> str:
         where, args = _episode_filters(qs)
@@ -229,6 +313,35 @@ class Api:
             w.writerow([d[0] for d in cur.description])
             w.writerows(cur.fetchall())
         return out.getvalue()
+
+    def export_labels_csv(self, qs: dict) -> str:
+        with self.conn() as c:
+            cur = c.execute("SELECT clip, label, labelled_at FROM labels ORDER BY labelled_at")
+            out = io.StringIO()
+            w = csv.writer(out)
+            w.writerow([d[0] for d in cur.description])
+            w.writerows(cur.fetchall())
+        return out.getvalue()
+
+    def data_summary(self, qs: dict) -> dict:
+        with self.conn() as c:
+            one = lambda sql: c.execute(sql).fetchone()[0]  # noqa: E731
+            return {"episodes": one("SELECT COUNT(*) FROM episodes"),
+                    "sounds": one("SELECT COUNT(*) FROM sound_events"),
+                    "labels": one("SELECT COUNT(*) FROM labels"),
+                    "first": one("SELECT MIN(d) FROM (SELECT MIN(date) AS d FROM episodes "
+                                 "UNION ALL SELECT MIN(date) FROM sound_events)"),
+                    "last": one("SELECT MAX(d) FROM (SELECT MAX(date) AS d FROM episodes "
+                                "UNION ALL SELECT MAX(date) FROM sound_events)"),
+                    "clips": sum(1 for _ in self.clips.rglob("*.wav")) if self.clips.is_dir() else 0,
+                    "model": self.model.exists()}
+
+    def import_upload(self, path: Path) -> dict:
+        result = logbook.import_file(self.db, path, self.clips, self.model)
+        if result.get("model") and self.live:
+            self.live.reload_model.set()
+        log.info("Imported data: %s", result)
+        return result
 
     # ------------------------------------------------------------------ POST
     def label(self, body: dict) -> dict:
@@ -249,11 +362,23 @@ class Api:
     def train(self, body: dict) -> dict:
         return {"started": self.training.start(self.cfg, self.live)}
 
+    def listen(self, body: dict) -> dict:
+        """{"paused": true, "minutes": 15} pauses listening (minutes optional), {"paused": false} resumes."""
+        if not self.live:
+            raise ValueError("listening can only be paused when the dashboard runs inside `bark run`")
+        minutes = body.get("minutes")
+        minutes = float(minutes) if minutes else None
+        if minutes is not None and not 0 < minutes <= 7 * 24 * 60:
+            raise ValueError("minutes must be between 0 and one week")
+        self.live.set_paused(bool(body.get("paused")), minutes)
+        return {"ok": True}
+
 
 def make_handler(api: Api):
     get_routes = {"/api/info": api.info, "/api/live": api.live_snapshot, "/api/episodes": api.episodes,
-                  "/api/report": api.report, "/api/train": api.train_state}
-    post_routes = {"/api/label": api.label, "/api/train": api.train}
+                  "/api/report": api.report, "/api/train": api.train_state,
+                  "/api/day": api.day, "/api/sounds": api.sounds, "/api/data": api.data_summary}
+    post_routes = {"/api/label": api.label, "/api/train": api.train, "/api/listen": api.listen}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = f"bark/{__version__}"
@@ -295,6 +420,15 @@ def make_handler(api: Api):
                     name = f"barks_{_one(qs, 'from') or 'all'}_{_one(qs, 'to') or date.today().isoformat()}.csv"
                     return self._send(200, api.export_csv(qs).encode("utf-8"), "text/csv; charset=utf-8",
                                       {"Content-Disposition": f'attachment; filename="{name}"'})
+                if url.path == "/api/sounds.csv":
+                    name = f"sounds_{_one(qs, 'from') or 'all'}_{_one(qs, 'to') or date.today().isoformat()}.csv"
+                    return self._send(200, api.export_sounds_csv(qs).encode("utf-8"), "text/csv; charset=utf-8",
+                                      {"Content-Disposition": f'attachment; filename="{name}"'})
+                if url.path == "/api/labels.csv":
+                    return self._send(200, api.export_labels_csv(qs).encode("utf-8"), "text/csv; charset=utf-8",
+                                      {"Content-Disposition": 'attachment; filename="labels.csv"'})
+                if url.path in ("/api/backup.zip", "/api/backup.db"):
+                    return self._backup(url.path.endswith(".zip"))
                 if url.path.startswith("/clips/"):
                     return self._clip(unquote(url.path[len("/clips/"):]))
                 return self._static(url.path)
@@ -302,6 +436,48 @@ def make_handler(api: Api):
                 return self._error(400, str(e))
             except (BrokenPipeError, ConnectionResetError):
                 pass
+
+        def _backup(self, with_clips: bool) -> None:
+            stamp = datetime.now().strftime("%Y-%m-%d_%H-%M")
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "backup"
+                if with_clips:
+                    logbook.write_backup_zip(api.db, api.clips, api.model, out)
+                    ctype, name = "application/zip", f"bark-backup_{stamp}.zip"
+                else:
+                    logbook.snapshot(api.db, out)
+                    ctype, name = "application/vnd.sqlite3", f"barks_{stamp}.db"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(out.stat().st_size))
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if self.command != "HEAD":
+                    with open(out, "rb") as f:
+                        shutil.copyfileobj(f, self.wfile, 1 << 20)
+
+        def _import(self) -> None:
+            """The file is sent as the raw request body (no multipart), streamed to a temp file."""
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0:
+                return self._error(400, "empty upload")
+            if n > MAX_UPLOAD:
+                return self._error(413, "file too large")
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "upload"
+                with open(path, "wb") as f:
+                    left = n
+                    while left:
+                        chunk = self.rfile.read(min(left, 1 << 20))
+                        if not chunk:
+                            return self._error(400, "upload interrupted")
+                        f.write(chunk)
+                        left -= len(chunk)
+                try:
+                    self._json(api.import_upload(path))
+                except (ValueError, KeyError, zipfile.BadZipFile, sqlite3.DatabaseError, UnicodeDecodeError) as e:
+                    self._error(400, f"Can't import this file: {e}")
 
         def _static(self, path: str) -> None:
             name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
@@ -361,6 +537,8 @@ def make_handler(api: Api):
             # pages you visit can't change your labels behind your back.
             if self.headers.get("X-Bark") != "1":
                 return self._error(403, "missing X-Bark header")
+            if url.path == "/api/import":
+                return self._import()
             if url.path not in post_routes:
                 return self._error(404, "not found")
             try:

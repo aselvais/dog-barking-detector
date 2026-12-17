@@ -11,6 +11,8 @@ const NON_DOG = { not_a_dog: "Not a dog", mixed: "Mixed / several dogs" };
 const state = {
   info: null, dogIndex: {}, points: [], status: {}, lastTick: 0, es: null,
   logOffset: 0, logTotal: 0, metric: "episodes", report: null, renderQueued: false,
+  recentSounds: [], logMode: "barks", sndOffset: 0,
+  dayDate: null, dayHour: null, dayMetric: "barks", dayData: null,
 };
 
 // ------------------------------------------------------------------ helpers
@@ -79,6 +81,14 @@ function dogCell(r) {
   const sw = r.dog in NON_DOG ? `<span class="swatch" style="border:1px solid var(--axis)"></span>` : swatch(r.dog);
   return `<span class="dogname">${sw}${esc(dogName(r.dog))} ${conf}</span>`;
 }
+
+// sound categories (fixed order and colours, from the server)
+const catIds = () => state.info.sound_categories.map((c) => c.id);
+const catColor = (id) => `var(--cat-${catIds().includes(id) ? id : "background"})`;
+const catName = (id) => (state.info.sound_categories.find((c) => c.id === id) || {}).name || id;
+const catSwatch = (id) => `<span class="swatch" style="background:${catColor(id)}"></span>`;
+const catLegend = (ids) => ids.map((k) => `<span>${catSwatch(k)}${esc(catName(k))}</span>`).join("");
+const soundCell = (r) => `<span class="dogname">${catSwatch(r.category)}${esc(r.sound)}</span>`;
 
 // ------------------------------------------------------------------ audio
 const player = $("#player");
@@ -212,6 +222,7 @@ function stackedBars(box, o) {
   box.innerHTML = "";
   const s = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label }, box);
   for (const i of o.shade || []) el("rect", { x: m.l + i * band, y: m.t, width: band, height: ph, style: "fill:var(--surface-2)" }, s);
+  if (o.selected != null) el("rect", { x: m.l + o.selected * band, y: m.t, width: band, height: ph, class: "sel" }, s);
   const g = el("g", { class: "grid" }, s);
   for (const v of ticks(sc)) {
     el("line", { x1: m.l, x2: m.l + pw, y1: Y(v), y2: Y(v) }, g);
@@ -248,7 +259,122 @@ function stackedBars(box, o) {
       showTip(e, `<div class="tt-title">${esc(o.tipTitle(i))}</div>${rows || `<div class="muted">No barking</div>`}${o.keys.length > 1 && rows ? ttRow("", "Total", o.fmt(totals[i])) : ""}`);
     });
     r.addEventListener("mouseleave", () => { hideTip(); hl.setAttribute("visibility", "hidden"); });
+    if (o.onClick) { r.style.cursor = "pointer"; r.addEventListener("click", () => o.onClick(i)); }
   });
+}
+
+/* Many narrow bins (minutes of a day or of an hour), stacked by key. One hit area for the whole plot. */
+function binChart(box, o) {
+  const W = box.clientWidth || 600, H = o.height, m = { l: 40, r: 8, t: 10, b: 24 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b, n = o.n, band = pw / n;
+  const totals = Array.from({ length: n }, (_, i) => o.keys.reduce((a, k) => a + (o.value(i, k) || 0), 0));
+  if (!totals.some((v) => v > 0)) return emptyChart(box, H, o.emptyMsg || "No barking");
+  const sc = niceScale(Math.max(...totals));
+  const Y = (v) => m.t + ph - (v / sc.max) * ph;
+  box.innerHTML = "";
+  const s = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label }, box);
+  for (const [a, b] of o.shade || []) el("rect", { x: m.l + a * band, y: m.t, width: (b - a) * band, height: ph, style: "fill:var(--surface-2)" }, s);
+  if (o.selected) el("rect", { x: m.l + o.selected[0] * band, y: m.t, width: (o.selected[1] - o.selected[0]) * band, height: ph, class: "sel" }, s);
+  const g = el("g", { class: "grid" }, s);
+  for (const v of ticks(sc)) {
+    el("line", { x1: m.l, x2: m.l + pw, y1: Y(v), y2: Y(v) }, g);
+    el("text", { x: m.l - 6, y: Y(v) + 4, "text-anchor": "end" }, s).textContent = o.fmt(v);
+  }
+  for (let i = 0; i <= n; i += o.tickEvery) {
+    const lbl = o.xLabel(i);
+    if (lbl != null) el("text", { x: m.l + i * band + (o.centerTicks ? band / 2 : 0), y: H - 6, "text-anchor": "middle" }, s).textContent = lbl;
+  }
+  const wide = band >= 6, GAP = wide ? 2 : 0;
+  const bw = wide ? Math.min(band - 2, 28) : Math.max(2, band); // thin bins stay visible at 2px
+  for (let i = 0; i < n; i++) {
+    if (!totals[i]) continue;
+    const x = m.l + i * band + (band - bw) / 2;
+    const segs = o.keys.map((k) => [k, o.value(i, k) || 0]).filter(([, v]) => v > 0);
+    let acc = 0;
+    segs.forEach(([k, v], j) => {
+      const y0 = Y(acc) - (j > 0 ? GAP : 0), h = Math.max(1, Y(acc) - Y(acc + v) - (j > 0 ? GAP : 0));
+      if (wide && j === segs.length - 1) el("path", { d: roundedTop(x, y0 - h, bw, h, 4), style: `fill:${o.color(k)}` }, s);
+      else el("rect", { x, y: y0 - h, width: bw, height: h, style: `fill:${o.color(k)}` }, s);
+      acc += v;
+    });
+  }
+  el("line", { x1: m.l, x2: m.l + pw, y1: m.t + ph, y2: m.t + ph, class: "baseline" }, s);
+  const hl = el("rect", { y: m.t, height: ph, width: Math.max(band, 3), style: "fill:var(--ink);opacity:.07", visibility: "hidden" }, s);
+  const hit = el("rect", { x: m.l, y: m.t, width: pw, height: ph, class: "hit" }, s);
+  const binAt = (e) => {
+    const r = s.getBoundingClientRect();
+    const x = (e.clientX - r.left) * (W / r.width) - m.l;
+    let i = Math.min(n - 1, Math.max(0, Math.floor(x / band)));
+    if (!totals[i] && band < 6) { // snap to a nearby bar so thin bars are easy to hover
+      for (let d = 1; d <= 3; d++) { if (totals[i - d]) { i -= d; break; } if (totals[i + d]) { i += d; break; } }
+    }
+    return i;
+  };
+  hit.addEventListener("mousemove", (e) => {
+    const i = binAt(e);
+    hl.setAttribute("x", m.l + i * band + band / 2 - Math.max(band, 3) / 2); hl.setAttribute("visibility", "visible");
+    const rows = o.keys.filter((k) => o.value(i, k)).map((k) => ttRow(o.color(k), o.name(k), o.fmt(o.value(i, k)))).join("");
+    showTip(e, `<div class="tt-title">${esc(o.tipTitle(i))}</div>${rows || `<div class="muted">${o.emptyTip || "No barking"}</div>`}${o.keys.length > 1 && segsCount(o, i) > 1 ? ttRow("", "Total", o.fmt(totals[i])) : ""}${o.onClick ? `<div class="muted">Click to zoom in</div>` : ""}`);
+  });
+  hit.addEventListener("mouseleave", () => { hideTip(); hl.setAttribute("visibility", "hidden"); });
+  if (o.onClick) { hit.style.cursor = "pointer"; hit.addEventListener("click", (e) => o.onClick(binAt(e))); }
+}
+const segsCount = (o, i) => o.keys.filter((k) => o.value(i, k)).length;
+
+/* Live swimlanes: one row per kind of sound, a segment wherever it was the main sound. */
+function laneChart(box, o) {
+  const W = box.clientWidth || 600, rowH = 20, narrow = W < 520;
+  const m = { l: narrow ? 96 : 132, r: 12, t: 4, b: 22 };
+  const H = m.t + o.rows.length * rowH + m.b, pw = W - m.l - m.r;
+  const X = (t) => m.l + ((t - o.t0) / (o.t1 - o.t0)) * pw;
+  box.innerHTML = "";
+  const s = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label }, box);
+  const rowOf = Object.fromEntries(o.rows.map((r, i) => [r, i]));
+  o.rows.forEach((r, i) => {
+    const y = m.t + i * rowH;
+    if (i % 2 === 0) el("rect", { x: m.l, y, width: pw, height: rowH, style: "fill:var(--surface-2);opacity:.6" }, s);
+    const name = catName(r);
+    el("text", { x: m.l - 8, y: y + rowH / 2 + 4, "text-anchor": "end", class: "lane-label" }, s).textContent = narrow && name.length > 13 ? name.slice(0, 12) + "…" : name;
+  });
+  for (const [a, b] of o.bands || []) {
+    const x0 = Math.max(m.l, X(a)), x1 = Math.min(m.l + pw, X(b));
+    if (x1 > x0) el("rect", { x: x0, y: m.t, width: Math.max(2, x1 - x0), height: o.rows.length * rowH, style: "fill:var(--band)" }, s);
+  }
+  // merge consecutive windows of the same kind into one segment
+  const segs = [];
+  let cur = null;
+  for (const p of o.data) {
+    if (p.t < o.t0 || !(p.cat in rowOf)) { cur = null; continue; }
+    if (cur && cur.cat === p.cat && p.t - cur.t1 < o.hop * 1.6) cur.t1 = p.t;
+    else { cur = { cat: p.cat, t0: p.t - o.hop, t1: p.t }; segs.push(cur); }
+  }
+  for (const sg of segs) {
+    const x0 = Math.max(m.l, X(sg.t0)), x1 = X(sg.t1);
+    el("rect", { x: x0, y: m.t + rowOf[sg.cat] * rowH + 4, width: Math.max(2, x1 - x0), height: rowH - 8, rx: 2, style: `fill:${catColor(sg.cat)}` }, s);
+  }
+  const step = 120;
+  for (let t = Math.ceil(o.t0 / step) * step; t <= o.t1; t += step) {
+    const d = new Date(t * 1000);
+    el("text", { x: X(t), y: H - 6, "text-anchor": "middle" }, s).textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  el("line", { x1: m.l, x2: m.l + pw, y1: m.t + o.rows.length * rowH, y2: m.t + o.rows.length * rowH, class: "baseline" }, s);
+  if (!segs.length) el("text", { x: m.l + pw / 2, y: m.t + (o.rows.length * rowH) / 2, "text-anchor": "middle", class: "empty" }, s).textContent = o.data.length ? "Too quiet to analyse" : "Waiting for audio…";
+
+  const hl = el("line", { y1: m.t, y2: m.t + o.rows.length * rowH, class: "hl", visibility: "hidden" }, s);
+  const hit = el("rect", { x: m.l, y: m.t, width: pw, height: o.rows.length * rowH, class: "hit" }, s);
+  const show = (clientX, evt) => {
+    const r = s.getBoundingClientRect();
+    const t = o.t0 + ((clientX - r.left) * (W / r.width) - m.l) / pw * (o.t1 - o.t0);
+    let best = null;
+    for (const p of o.data) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    if (!best || Math.abs(best.t - t) > 5) { hl.setAttribute("visibility", "hidden"); hideTip(); return; }
+    hl.setAttribute("x1", X(best.t)); hl.setAttribute("x2", X(best.t)); hl.setAttribute("visibility", "visible");
+    if (evt) showTip(evt, `<div class="tt-title">${new Date(best.t * 1000).toLocaleTimeString()}</div>${best.cat && best.cat !== "quiet"
+      ? ttRow(catColor(best.cat), catName(best.cat), esc(best.top)) : `<div class="muted">Too quiet to analyse</div>`}${ttRow("", "Level", num(best.level, 1) + " dB(A)")}`);
+  };
+  hit.addEventListener("mousemove", (e) => { box._hoverX = e.clientX; box._hoverEvt = e; show(e.clientX, e); });
+  hit.addEventListener("mouseleave", () => { box._hoverX = null; hideTip(); hl.setAttribute("visibility", "hidden"); });
+  if (box._hoverX != null) show(box._hoverX, box._hoverEvt);
 }
 
 /* Weekday x hour heatmap, one sequential hue. */
@@ -278,19 +404,22 @@ function heatmap(box, o) {
 }
 
 // ------------------------------------------------------------------ tabs
-function showTab(name) {
-  if (!["live", "log", "reports"].includes(name)) name = state.info?.live ? "live" : "reports";
+function showTab(hash) {
+  let [name, sub] = hash.split("/");
+  if (!["live", "day", "log", "reports", "data"].includes(name)) name = state.info?.live ? "live" : "reports";
   $$(".tab").forEach((t) => (t.hidden = t.id !== "tab-" + name));
   $$(".tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
   hideTip();
-  if (name === "log") { loadLog(); loadTrain(); }
+  if (name === "log") setLogMode(sub === "sounds" ? "sounds" : "barks");
+  if (name === "day") loadDay();
   if (name === "reports") loadReport();
   if (name === "live") renderLive();
+  if (name === "data") loadData();
 }
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 window.addEventListener("resize", () => {
   clearTimeout(state._rz);
-  state._rz = setTimeout(() => { renderLive(); if (state.report) renderReport(); }, 150);
+  state._rz = setTimeout(() => { renderLive(); if (state.report) renderReport(); if (state.dayData && visible("day")) renderDay(); }, 150);
 });
 const visible = (name) => !$("#tab-" + name).hidden;
 
@@ -304,6 +433,7 @@ function updatePill() {
   if (!state.info.live) return setPill("", "Log & reports only");
   if (!state.es) return setPill("", "Connecting…");
   if (state.es.readyState === 2) return setPill("bad", "Disconnected");
+  if (state.status.paused) return setPill("paused", state.status.resume_at ? `Stopped until ${clock(state.status.resume_at)}` : "Not listening");
   if (state.status.mic_silent) return setPill("bad", "Microphone silent");
   if (Date.now() - state.lastTick > 6000) return setPill("bad", state.lastTick ? "No audio" : "Connecting…");
   const last = state.points[state.points.length - 1];
@@ -316,7 +446,7 @@ setInterval(() => { if (state.info) { updatePill(); updateLastAgo(); } }, 1000);
 async function startLive() {
   if (!state.info.live) {
     $("#live-off").hidden = false;
-    $$("#tab-live .tiles, #tab-live .card").forEach((e) => (e.hidden = true));
+    $$("#tab-live .tiles, #tab-live .card, #listen-bar").forEach((e) => (e.hidden = true));
     return;
   }
   await refreshLive();
@@ -333,7 +463,14 @@ async function startLive() {
       queueRender();
     } else if (ev.type === "episode") {
       refreshLive(ev.row);
-      if (visible("log") && state.logOffset === 0) loadLog();
+      if (visible("log") && state.logMode === "barks" && state.logOffset === 0) loadLog();
+      if (visible("day") && state.dayDate === ev.row.date) loadDay();
+    } else if (ev.type === "sound") {
+      state.recentSounds.unshift(ev.row);
+      state.recentSounds.length = Math.min(state.recentSounds.length, 30);
+      renderRecentSounds(ev.row);
+      // it reaches the database a few seconds later
+      if (visible("log") && state.logMode === "sounds" && state.sndOffset === 0) { clearTimeout(state._sndT); state._sndT = setTimeout(loadSounds, 6000); }
     } else if (ev.type === "status") {
       state.status = ev.status;
       renderStatus();
@@ -349,7 +486,8 @@ async function refreshLive(newRow) {
   if (!state.points.length) state.points = snap.points;
   if (snap.points.length) state.lastTick = Date.now();
   state.today = snap.today; state.last = snap.last; state.recent = snap.recent;
-  renderStatus(); renderToday(); updateLastAgo(); renderRecent(newRow);
+  if (!state.recentSounds.length) state.recentSounds = snap.recent_sounds || [];
+  renderStatus(); renderToday(); updateLastAgo(); renderRecent(newRow); renderRecentSounds();
   const p = state.points[state.points.length - 1];
   if (p) updateNow(p);
   queueRender();
@@ -362,6 +500,7 @@ function queueRender() {
 }
 
 function updateNow(p) {
+  if (state.status.paused) return renderListen(); // shows "Stopped" instead of the last reading
   $("#now-level").textContent = num(p.level, 1);
   $("#now-top").textContent = p.top === "quiet" ? "Too quiet to analyse" : `Main sound: ${p.top}`;
   const tile = $("#now-state-tile");
@@ -377,8 +516,38 @@ function updateNow(p) {
   }
 }
 
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function renderListen() {
+  const st = state.status, paused = !!st.paused;
+  $("#listen-bar").classList.toggle("paused", paused);
+  $("#listen-state").textContent = paused ? "Not listening" : "Listening";
+  $("#listen-sub").textContent = paused
+    ? `· stopped at ${clock(st.paused_since)}${st.resume_at ? `, starts again at ${clock(st.resume_at)}` : ""}. Nothing is logged meanwhile, so you can play clips safely.`
+    : "· stop it to play clips without the microphone logging them";
+  const btn = $("#listen-btn");
+  btn.textContent = paused ? "Start listening" : "Stop listening";
+  btn.className = paused ? "primary" : "";
+  $("#pause-for-label").hidden = paused;
+  if (paused) {
+    $("#now-state").textContent = "Stopped"; $("#now-state").classList.remove("barking"); $("#now-state-tile").classList.remove("barking");
+    $("#now-state-sub").textContent = "Listening is stopped";
+    $("#now-level").textContent = "–"; $("#now-top").textContent = " ";
+  }
+}
+async function toggleListen() {
+  const btn = $("#listen-btn");
+  btn.disabled = true;
+  try {
+    const pause = !state.status.paused;
+    await post("/api/listen", pause ? { paused: true, minutes: Number($("#pause-for").value) || null } : { paused: false });
+  } catch (e) { alert(e.message); }
+  // the detector confirms with a status event; this is just a fallback
+  setTimeout(() => { btn.disabled = false; refreshLive(); }, 800);
+}
+
 function renderStatus() {
   const st = state.status;
+  renderListen();
   $("#mic-alert").hidden = !st.mic_silent;
   const parts = [st.source && `Input: ${st.source}`, st.samplerate && `${st.samplerate} Hz`, st.channels && `${st.channels} ch`,
     st.method && `detector: ${st.method === "yamnet" ? "YAMNet" : st.method}`,
@@ -417,6 +586,14 @@ function renderRecent(newRow) {
       : `<tr class="empty-row"><td colspan="6">No barking logged yet.</td></tr>`}</tbody>`;
 }
 
+function renderRecentSounds(newRow) {
+  const rows = state.recentSounds.slice(0, 10);
+  $("#recent-sounds-table").innerHTML = `<thead><tr><th>When</th><th>Sound</th><th>Kind</th><th class="num">Duration</th><th class="num">Peak dB(A)</th></tr></thead><tbody>${
+    rows.length ? rows.map((r) => `<tr class="${r === newRow ? "new" : ""}"><td>${fmtWhen(r.start_time)}</td><td>${soundCell(r)}</td><td class="muted">${esc(catName(r.category))}</td>
+      <td class="num">${fmtDur(Math.max(r.duration_s, 1))}</td><td class="num">${num(r.peak_dba, 1)}</td></tr>`).join("")
+      : `<tr class="empty-row"><td colspan="5">${state.info.record_sounds ? "Nothing loud enough to analyse yet." : "Sound logging is off (storage: record_sounds in config.yaml)."}</td></tr>`}</tbody>`;
+}
+
 function barkSpans(points) {
   const spans = [];
   let a = null, prev = null;
@@ -443,10 +620,12 @@ function renderLive() {
   lineChart($("#score-chart"), { data: pts, t0, t1: now, yMin: 0, yMax: 1, yTicks: [0, 0.25, 0.5, 0.75, 1], value: (p) => p.score,
     threshold: state.status.score_threshold ?? state.info.score_threshold, bands, height: 130, fmtY: (v) => v.toFixed(2), tip: tipFor,
     label: "Dog score over the last 10 minutes" });
+  laneChart($("#lane-chart"), { data: pts, t0, t1: now, rows: catIds(), hop: 0.5, bands, label: "Main sound over the last 10 minutes" });
 }
 
 function liveLegends() {
   $("#level-legend").innerHTML = `<span><span class="ln"></span>Level, dB(A)</span><span><span class="dash"></span>Analysed above ${num(state.info.min_level_db)} dB(A)</span><span><span class="band"></span>Barking episode</span>`;
+  $("#lane-legend").innerHTML = `<span><span class="band"></span>Barking episode</span>`;
   $("#score-legend").innerHTML = `<span><span class="ln"></span>Dog score</span><span><span class="dash"></span>Counts as a bark above ${num(state.info.score_threshold, 2)}</span><span><span class="band"></span>Barking episode</span>`;
 }
 
@@ -507,6 +686,49 @@ document.addEventListener("change", async (e) => {
   s.disabled = false;
 }, true);
 
+// ---- all sounds
+function setLogMode(mode) {
+  state.logMode = mode;
+  $$("#log-mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  $("#log-barks").hidden = mode !== "barks";
+  $("#log-sounds").hidden = mode !== "sounds";
+  if (mode === "barks") { loadLog(); loadTrain(); } else loadSounds();
+}
+const sndForm = $("#snd-filters");
+function sndParams(extra = {}) {
+  const p = new URLSearchParams();
+  for (const [k, v] of new FormData(sndForm)) if (v) p.set(k, v);
+  for (const [k, v] of Object.entries(extra)) p.set(k, v);
+  return p;
+}
+function initSounds() {
+  $$("#log-mode button").forEach((b) => (b.onclick = () => { location.hash = b.dataset.mode === "sounds" ? "log/sounds" : "log"; }));
+  $("#snd-cat").innerHTML = [["", "All kinds"], ...state.info.sound_categories.map((c) => [c.id, c.name])]
+    .map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+  sndForm.addEventListener("change", () => { state.sndOffset = 0; loadSounds(); });
+  sndForm.addEventListener("input", (e) => { if (e.target.name === "sound") { clearTimeout(state._sq); state._sq = setTimeout(() => { state.sndOffset = 0; loadSounds(); }, 300); } });
+  sndForm.addEventListener("submit", (e) => e.preventDefault());
+  $("#snd-reset").onclick = () => { sndForm.reset(); state.sndOffset = 0; loadSounds(); };
+  $("#snd-prev").onclick = () => { state.sndOffset = Math.max(0, state.sndOffset - PAGE); loadSounds(); };
+  $("#snd-next").onclick = () => { state.sndOffset += PAGE; loadSounds(); };
+}
+async function loadSounds() {
+  $("#snd-export").href = "/api/sounds.csv?" + sndParams().toString();
+  let data;
+  try { data = await get("/api/sounds?" + sndParams({ limit: PAGE, offset: state.sndOffset })); } catch (e) { $("#snd-count").textContent = "Error: " + e.message; return; }
+  $("#snd-count").textContent = `${num(data.total)} sound${data.total === 1 ? "" : "s"}`;
+  const from = data.total ? data.offset + 1 : 0, to = data.offset + data.rows.length;
+  $("#snd-page").textContent = data.total ? `${from}–${to} of ${num(data.total)}` : "";
+  $("#snd-prev").disabled = data.offset === 0;
+  $("#snd-next").disabled = to >= data.total;
+  $("#snd-table").innerHTML = `<thead><tr><th>When</th><th>Sound</th><th>Kind</th><th class="num">Duration</th>
+    <th class="num">Peak dB(A)</th><th class="num">Avg dB(A)</th><th class="num" title="Highest dog score during this sound">Dog score</th></tr></thead><tbody>${
+    data.rows.length ? data.rows.map((r) => `<tr><td>${fmtWhen(r.start_time)}</td><td>${soundCell(r)}</td><td class="muted">${esc(catName(r.category))}</td>
+      <td class="num">${fmtDur(Math.max(r.duration_s, 1))}</td><td class="num">${num(r.peak_dba, 1)}</td><td class="num">${num(r.avg_dba, 1)}</td>
+      <td class="num">${num(r.max_dog_score, 2)}</td></tr>`).join("")
+      : `<tr class="empty-row"><td colspan="7">No sounds match these filters.</td></tr>`}</tbody>`;
+}
+
 async function loadTrain() {
   const st = await get("/api/train");
   const keys = [...dogIds(), "not_a_dog", "mixed"];
@@ -519,6 +741,117 @@ async function loadTrain() {
 }
 async function startTraining() {
   try { await post("/api/train", {}); state._wasTraining = true; loadTrain(); } catch (e) { alert(e.message); }
+}
+
+// ------------------------------------------------------------------ DAY
+const DAY_METRIC = {
+  barks: { name: "Barks", unit: "barks", fmt: (v) => num(v) },
+  episodes: { name: "Bark events", unit: "events", fmt: (v) => num(v) },
+  seconds: { name: "Seconds of barking", unit: "s", fmt: (v) => num(v) },
+};
+function initDay() {
+  state.dayDate = isoDate(new Date());
+  $("#day-date").value = state.dayDate;
+  const shift = (n) => { const d = parseLocal(state.dayDate); d.setDate(d.getDate() + n); setDay(isoDate(d)); };
+  $("#day-prev").onclick = () => shift(-1);
+  $("#day-next").onclick = () => shift(1);
+  $("#day-today").onclick = () => setDay(isoDate(new Date()));
+  $("#day-date").onchange = () => $("#day-date").value && setDay($("#day-date").value);
+  $$("#day-metric button").forEach((b) => (b.onclick = () => { state.dayMetric = b.dataset.metric; markDaySeg(); renderDay(); }));
+  $("#hour-prev").onclick = () => { state.dayHour = (state.dayHour + 23) % 24; renderDay(); };
+  $("#hour-next").onclick = () => { state.dayHour = (state.dayHour + 1) % 24; renderDay(); };
+  $("#day-sounds-link").onclick = () => { sndForm.reset(); sndForm.from.value = sndForm.to.value = state.dayDate; state.sndOffset = 0; };
+  markDaySeg();
+  // keep today's sounds current (barks reload on each new episode)
+  setInterval(() => { if (visible("day") && state.dayDate === isoDate(new Date())) loadDay(); }, 60000);
+}
+function markDaySeg() { $$("#day-metric button").forEach((b) => b.classList.toggle("on", b.dataset.metric === state.dayMetric)); }
+function setDay(d) { state.dayDate = d; state.dayHour = null; $("#day-date").value = d; loadDay(); }
+async function loadDay() {
+  try { state.dayData = await get(`/api/day?date=${state.dayDate}`); } catch (e) { $("#day-tiles").textContent = "Error: " + e.message; return; }
+  renderDay();
+}
+function renderDay() {
+  const D = state.dayData, M = DAY_METRIC[state.dayMetric], key = state.dayMetric;
+  if (!D) return;
+  const isToday = D.date === D.today;
+  $("#day-next").disabled = isToday;
+  $("#day-prev").disabled = !!D.first_date && D.date <= D.first_date;
+  const present = [...new Set(D.minutes.map((r) => r.dog))];
+  const keys = seriesKeys(present).filter((k) => present.includes(k) || dogIds().includes(k));
+  const legend = keys.map((k) => `<span>${swatch(k)}${esc(dogName(k))}</span>`).join("");
+  const perMin = Array.from({ length: 1440 }, () => ({}));
+  const perHour = Array.from({ length: 24 }, () => ({}));
+  const tot = { barks: 0, episodes: 0, seconds: 0 };
+  let loudest = null;
+  for (const r of D.minutes) {
+    perMin[r.m][r.dog] = (perMin[r.m][r.dog] || 0) + r[key];
+    const h = Math.floor(r.m / 60);
+    perHour[h][r.dog] = (perHour[h][r.dog] || 0) + r[key];
+    tot.barks += r.barks; tot.episodes += r.episodes; tot.seconds += r.seconds;
+    if (!loudest || r.max_peak > loudest.max_peak) loudest = r;
+  }
+  const sum = (o) => Object.values(o).reduce((a, v) => a + v, 0);
+  const hourTot = perHour.map(sum), minTot = perMin.map(sum);
+  const busiestH = hourTot.indexOf(Math.max(...hourTot)), busiestM = minTot.indexOf(Math.max(...minTot));
+  if (state.dayHour == null) state.dayHour = tot.episodes ? busiestH : isToday ? new Date().getHours() : 0;
+  const H = state.dayHour, hm = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+
+  // night shading
+  const [ns, ne] = state.info.night, nh = (x) => +x.split(":")[0];
+  const night = [];
+  for (let h = 0; h < 24; h++) { const a = nh(ns), b = nh(ne); if (a > b ? h >= a || h < b : h >= a && h < b) night.push(h); }
+
+  $("#day-title").textContent = `Dog barking on ${parseLocal(D.date).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}`;
+  const tile = (label, value, unit, sub) => `<div class="tile"><div class="tile-label">${label}</div><div class="tile-value">${value}${unit ? `<span class="unit">${unit}</span>` : ""}</div><div class="tile-sub">${sub || "&nbsp;"}</div></div>`;
+  $("#day-tiles").innerHTML =
+    tile("Barks", num(tot.barks), "barks", `${num(tot.episodes)} event${tot.episodes === 1 ? "" : "s"} · ${fmtDur(tot.seconds)} barking`) +
+    tile(`Busiest hour · ${M.name.toLowerCase()}`, tot.episodes ? `${pad(busiestH)}:00` : "–", "", tot.episodes ? `${M.fmt(hourTot[busiestH])} ${M.unit}` : "No barking") +
+    tile(`Busiest minute · ${M.name.toLowerCase()}`, tot.episodes ? hm(busiestM) : "–", "", tot.episodes ? `${M.fmt(minTot[busiestM])} ${M.unit}` : "No barking") +
+    tile("Loudest", loudest ? num(loudest.max_peak, 1) : "–", loudest ? "dB(A)" : "", loudest ? `at ${hm(loudest.m)} · ${esc(dogName(loudest.dog))}` : "&nbsp;");
+
+  // per hour
+  $("#dh-title").textContent = `${M.name} per hour`;
+  $("#dh-legend").innerHTML = legend + `<span><span class="swatch" style="background:var(--surface-2);border:1px solid var(--axis)"></span>Night</span>`;
+  stackedBars($("#dh-chart"), { cats: [...Array(24).keys()], keys, value: (i, k) => perHour[i][k], color: dogColor, name: dogName, fmt: M.fmt,
+    height: 220, shade: night, selected: H, labelWidth: 30, label: `${M.name} per hour`, xLabel: (i) => (i % 3 === 0 ? pad(i) : null),
+    tipTitle: (i) => `${pad(i)}:00–${pad(i)}:59${night.includes(i) ? " (night)" : ""}`, emptyMsg: "No barking on this day",
+    onClick: (i) => { state.dayHour = i; renderDay(); } });
+  $("#dh-table").innerHTML = `<thead><tr><th>Hour</th>${keys.map((k) => `<th class="num">${esc(dogName(k))}</th>`).join("")}<th class="num">Total</th></tr></thead><tbody>${
+    perHour.map((h, i) => `<tr><td>${pad(i)}:00</td>${keys.map((k) => `<td class="num">${M.fmt(h[k] || 0)}</td>`).join("")}<td class="num">${M.fmt(hourTot[i])}</td></tr>`).join("")}</tbody>`;
+
+  // per minute, whole day
+  $("#dm-title").textContent = `${M.name} per minute · whole day`;
+  $("#dm-legend").innerHTML = legend;
+  binChart($("#dm-chart"), { n: 1440, keys, value: (i, k) => perMin[i][k], color: dogColor, name: dogName, fmt: M.fmt, height: 160,
+    tickEvery: 180, xLabel: (i) => (i < 1440 ? `${pad(i / 60)}:00` : null), selected: [H * 60, H * 60 + 60],
+    shade: night.map((h) => [h * 60, h * 60 + 60]),
+    tipTitle: (i) => hm(i), label: `${M.name} per minute over the day`, emptyMsg: "No barking on this day",
+    onClick: (i) => { state.dayHour = Math.floor(i / 60); renderDay(); } });
+
+  // per minute, selected hour
+  $("#dhm-title").textContent = `${M.name} per minute · ${pad(H)}:00–${pad(H)}:59`;
+  binChart($("#dhm-chart"), { n: 60, keys, value: (i, k) => perMin[H * 60 + i][k], color: dogColor, name: dogName, fmt: M.fmt, height: 200,
+    tickEvery: 5, centerTicks: true, xLabel: (i) => (i < 60 ? `${pad(H)}:${pad(i)}` : null), tipTitle: (i) => hm(H * 60 + i),
+    label: `${M.name} per minute from ${pad(H)}:00`, emptyMsg: `No barking between ${pad(H)}:00 and ${pad(H)}:59` });
+  const rows = [...Array(60).keys()].filter((i) => minTot[H * 60 + i]);
+  $("#dhm-table").innerHTML = `<thead><tr><th>Minute</th>${keys.map((k) => `<th class="num">${esc(dogName(k))}</th>`).join("")}<th class="num">Total</th></tr></thead><tbody>${
+    rows.length ? rows.map((i) => `<tr><td>${hm(H * 60 + i)}</td>${keys.map((k) => `<td class="num">${M.fmt(perMin[H * 60 + i][k] || 0)}</td>`).join("")}<td class="num">${M.fmt(minTot[H * 60 + i])}</td></tr>`).join("")
+      : `<tr class="empty-row"><td colspan="${keys.length + 2}">No barking in this hour.</td></tr>`}</tbody>`;
+
+  // all sounds
+  const sh = Array.from({ length: 24 }, () => ({}));
+  for (const r of D.sounds) sh[r.hour][r.category] = (sh[r.hour][r.category] || 0) + r.seconds / 60;
+  const cats = catIds().filter((c) => D.sounds.some((r) => r.category === c));
+  $("#ds-legend").innerHTML = catLegend(cats);
+  const minFmt = (v) => (v < 10 ? num(v, 1) : num(v));
+  stackedBars($("#ds-chart"), { cats: [...Array(24).keys()], keys: catIds(), value: (i, k) => sh[i][k], color: catColor, name: catName, fmt: minFmt,
+    height: 220, shade: night, labelWidth: 30, label: "Minutes of each kind of sound per hour", xLabel: (i) => (i % 3 === 0 ? pad(i) : null),
+    tipTitle: (i) => `${pad(i)}:00–${pad(i)}:59 · minutes`, emptyMsg: state.info.record_sounds ? "No sounds logged on this day" : "Sound logging is off (storage: record_sounds)" });
+  $("#ds-table").innerHTML = `<thead><tr><th>Sound</th><th class="num">Times</th><th class="num">Total time</th><th class="num">Loudest dB(A)</th></tr></thead><tbody>${
+    D.top_sounds.length ? D.top_sounds.map((r) => `<tr><td>${soundCell(r)}</td><td class="num">${num(r.events)}</td><td class="num">${fmtDur(r.seconds)}</td><td class="num">${num(r.max_peak, 1)}</td></tr>`).join("")
+      : `<tr class="empty-row"><td colspan="4">No sounds logged on this day.</td></tr>`}</tbody>`;
+  $("#day-foot").textContent = `Barks are counted in the minute their event started. "Not a dog" and "Mixed" events are left out. Night = ${ns}–${ne}.`;
 }
 
 // ------------------------------------------------------------------ REPORTS
@@ -628,6 +961,39 @@ function renderReport() {
     label: `${M.name} by weekday and hour` });
   $("#heat-legend").innerHTML = max ? `<span>0</span>${[1, 2, 3, 4, 5, 6, 7].map((i) => `<span class="swatch" style="background:var(--seq-${i});margin:0 -4px"></span>`).join("")}<span style="margin-left:4px">${M.fmt(max)}</span>` : "";
 
+  // ---- all sounds (by kind)
+  const sk = key === "minutes" ? "minutes" : "events";
+  const SM = sk === "minutes" ? METRIC.minutes : { name: "Sound events", unit: "events", fmt: (v) => num(v) };
+  const sDaily = cats.map(() => ({}));
+  for (const r of R.sound_daily) {
+    let c = r.date;
+    if (byWeek) { const w = parseLocal(c); w.setDate(w.getDate() - ((w.getDay() + 6) % 7)); c = isoDate(w); }
+    const i = idx[c]; if (i === undefined) continue;
+    sDaily[i][r.category] = (sDaily[i][r.category] || 0) + r[sk];
+  }
+  const sCats = catIds().filter((c) => R.sound_daily.some((r) => r.category === c));
+  $("#sd-title").textContent = `All sounds per ${byWeek ? "week" : "day"} · ${SM.name.toLowerCase()}`;
+  $("#sd-legend").innerHTML = catLegend(sCats);
+  const noSounds = state.info.record_sounds ? "No sounds logged in this period" : "Sound logging is off (storage: record_sounds)";
+  stackedBars($("#sd-chart"), { cats, keys: catIds(), value: (i, k) => sDaily[i][k], color: catColor, name: catName, fmt: SM.fmt, height: 220,
+    labelWidth: 52, label: `All sounds per day`, emptyMsg: noSounds,
+    xLabel: (i) => { const d = parseLocal(cats[i]); return R.days <= 7 ? d.toLocaleDateString(undefined, { weekday: "short" }) : `${d.getDate()}/${d.getMonth() + 1}`; },
+    tipTitle: (i) => byWeek ? `Week of ${fmtDay(cats[i])}` : fmtDay(cats[i]) });
+  const sHourly = Array.from({ length: 24 }, () => ({}));
+  for (const r of R.sound_hourly) sHourly[r.hour][r.category] = r[sk];
+  $("#sh-title").textContent = `All sounds by time of day · ${SM.name.toLowerCase()}`;
+  $("#sh-legend").innerHTML = catLegend(sCats);
+  stackedBars($("#sh-chart"), { cats: [...Array(24).keys()], keys: catIds(), value: (i, k) => sHourly[i][k], color: catColor, name: catName, fmt: SM.fmt,
+    height: 220, shade: night, labelWidth: 30, label: "All sounds by hour of day", emptyMsg: noSounds, xLabel: (i) => (i % 3 === 0 ? pad(i) : null),
+    tipTitle: (i) => `${pad(i)}:00–${pad(i)}:59${night.includes(i) ? " (night)" : ""}` });
+  $("#snd-rep-export").href = `/api/sounds.csv?from=${R.from}&to=${R.to}`;
+  $("#sound-types-table").innerHTML = `<thead><tr><th>Sound</th><th>Kind</th><th class="num">Times</th><th class="num">Total time</th><th class="num">Days heard</th>
+    <th class="num">Loudest dB(A)</th><th class="num">Avg dB(A)</th><th>Last heard</th></tr></thead><tbody>${
+    R.sound_types.length ? R.sound_types.map((r) => `<tr><td>${soundCell(r)}</td><td class="muted">${esc(catName(r.category))}</td><td class="num">${num(r.events)}</td>
+      <td class="num">${fmtDur(r.minutes * 60)}</td><td class="num">${num(r.days)}</td><td class="num">${num(r.max_peak, 1)}</td><td class="num">${num(r.avg_dba, 1)}</td>
+      <td>${fmtWhen(r.last)}</td></tr>`).join("")
+      : `<tr class="empty-row"><td colspan="8">${noSounds}.</td></tr>`}</tbody>`;
+
   // ---- top lists
   const list = (rows) => `<thead><tr><th>When</th><th>Dog</th><th class="num">Peak dB(A)</th><th class="num">Duration</th><th class="num">Barks</th><th></th></tr></thead><tbody>${
     rows.length ? rows.map((r) => `<tr><td>${fmtWhen(r.start_time)}${r.night ? ` <span class="tag">night</span>` : ""}</td><td>${dogCell(r)}</td>
@@ -637,11 +1003,55 @@ function renderReport() {
   $("#longest-table").innerHTML = list(R.longest);
 }
 
+// ------------------------------------------------------------------ data (backup / import)
+async function loadData() {
+  const d = await get("/api/data");
+  const tile = (label, value, sub = "&nbsp;") => `<div class="tile"><div class="tile-label">${label}</div><div class="tile-value small">${value}</div><div class="tile-sub">${sub}</div></div>`;
+  $("#data-tiles").innerHTML =
+    tile("Bark events", num(d.episodes), d.first ? `${fmtDay(d.first)} – ${fmtDay(d.last)}` : "nothing logged yet") +
+    tile("Sounds", num(d.sounds)) + tile("Audio clips", num(d.clips)) +
+    tile("Labels", num(d.labels), d.model ? "dog model trained" : "no dog model yet");
+}
+function initData() {
+  const input = $("#import-file"), btn = $("#import-btn"), out = $("#import-out"), bar = $("#import-progress");
+  input.addEventListener("change", () => { btn.disabled = !input.files.length; out.hidden = true; });
+  btn.onclick = () => {
+    const file = input.files[0];
+    if (!file) return;
+    btn.disabled = input.disabled = true;
+    bar.hidden = false; bar.value = 0; out.hidden = false; out.className = "import-out"; out.textContent = `Uploading ${file.name}…`;
+    // XMLHttpRequest rather than fetch: it reports upload progress (a backup can be hundreds of MB).
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/import");
+    xhr.setRequestHeader("X-Bark", "1");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) bar.value = e.loaded / e.total; if (e.loaded === e.total) out.textContent = "Merging…"; };
+    const done = (ok, msg) => {
+      bar.hidden = true; btn.disabled = input.disabled = false;
+      out.className = "import-out" + (ok ? "" : " bad"); out.textContent = msg;
+      if (ok) { input.value = ""; btn.disabled = true; loadData(); }
+    };
+    xhr.onerror = () => done(false, "Upload failed: the connection was lost.");
+    xhr.onload = () => {
+      let j = {};
+      try { j = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status !== 200) return done(false, j.error || `Upload failed (${xhr.status}).`);
+      const parts = [`${num(j.episodes)} bark events`, `${num(j.sounds)} sounds`, `${num(j.labels)} labels`];
+      if ("clips" in j) parts.push(`${num(j.clips)} audio clips`);
+      done(true, `Added ${parts.join(", ")}. Anything already here was skipped.` +
+        (j.model ? " The dog model was copied too." : "") +
+        (j.labels && !j.model ? " Train the dog model again (Log tab) to use the new labels." : ""));
+    };
+    xhr.send(file);
+  };
+}
+
 // ------------------------------------------------------------------ start
 (async function init() {
   try { state.info = await get("/api/info"); } catch (e) { setPill("bad", "Can't reach bark"); return; }
   state.info.dogs.forEach((d, i) => (state.dogIndex[d.id] = i));
-  liveLegends(); initLog(); initReports();
+  $("#listen-btn").onclick = toggleListen;
+  liveLegends(); initLog(); initSounds(); initDay(); initReports(); initData();
   showTab(location.hash.slice(1));
   startLive();
   // Without the live stream, refresh the visible lists now and then.

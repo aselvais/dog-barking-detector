@@ -23,6 +23,7 @@ from .config import Config, is_night
 from .features import extract
 from .identify import DogIdentifier, decide
 from .live import LiveState
+from .sounds import SoundEventTracker
 
 log = logging.getLogger("barkdetector")
 
@@ -31,7 +32,7 @@ class Detector:
     """Feed it 16 kHz audio blocks; it calls `on_episode(row)` for each barking episode."""
 
     def __init__(self, cfg: Config, on_episode: Callable[[dict], None] | None = None,
-                 save_clips: bool | None = None):
+                 save_clips: bool | None = None, on_sound: Callable[[dict], None] | None = None):
         self.cfg = cfg
         d = cfg["detection"]
         self.d = d
@@ -61,6 +62,8 @@ class Detector:
             self.model = EnergyDetector(float(d["energy_threshold_db"]))
         else:
             raise ValueError(f"Unknown detection.method {d['method']!r}")
+        # Every sound heard (not only barks), grouped into events for the sound_events table.
+        self.sounds = SoundEventTracker(d["hop_s"], on_sound) if on_sound else None
         self.reload_identifier()
 
     def reload_identifier(self) -> None:
@@ -86,6 +89,8 @@ class Detector:
     def flush(self) -> None:
         if self.episode:
             self._finish()
+        if self.sounds:
+            self.sounds.flush()
 
     def _analyse(self, start: int, end: int) -> None:
         window = self.ring.read(start, end).mean(axis=1)
@@ -96,6 +101,12 @@ class Detector:
                 score, top = self.model.dog_score(window, level)
             else:
                 score, top = self.model.dog_score(window)
+        # A window that counts as barking is a dog, even when YAMNet's top label is e.g. "Animal".
+        category = ("quiet" if top == "quiet" else
+                    "dog" if score >= self.d["score_threshold"] else self.model.category(top))
+        if self.sounds:
+            self.sounds.window(self.time_of(start).timestamp(), self.time_of(end).timestamp(), top, category,
+                               level, score)
         self.last_status = {"time": self.time_of(end), "level": level, "score": score, "top": top}
         log.debug("%s  level %5.1f dB(A)  dog %.2f  (%s)", self.time_of(end).strftime("%H:%M:%S"),
                   level, score, top)
@@ -110,7 +121,7 @@ class Detector:
         if self.on_window:
             ep = self.episode
             self.on_window(self.time_of(end).timestamp(), level, score, top, ep is not None,
-                           self.time_of(ep["start"]).timestamp() if ep else None)
+                           self.time_of(ep["start"]).timestamp() if ep else None, category)
 
     # ------------------------------------------------------------------ episode end
     def _finish(self) -> None:
@@ -210,9 +221,30 @@ def run_live(cfg: Config, simulate: Path | None = None, web: bool | None = None)
         if live:
             live.episode(row)
 
-    det = Detector(cfg, on_episode)
-    if live:
-        det.on_window = live.window
+    # Sound events come several times a minute: buffer them and write in batches.
+    sound_buf: list[dict] = []
+
+    def on_sound(row: dict) -> None:
+        sound_buf.append(row)
+        if live:
+            live.sound(row)
+
+    def flush_sounds() -> None:
+        if sound_buf:
+            try:
+                logbook.append_sounds(db_path, sound_buf)
+                sound_buf.clear()
+            except Exception:  # noqa: BLE001 - never stop listening because of the sound log
+                log.exception("Could not write sound events")
+                del sound_buf[:-2000]
+
+    def new_detector() -> Detector:
+        d = Detector(cfg, on_episode, on_sound=on_sound if cfg["storage"]["record_sounds"] else None)
+        if live:
+            d.on_window = live.window
+        return d
+
+    det = new_detector()
     sr, ch = int(cfg["audio"]["samplerate"]), det.channels
     q: queue.Queue = queue.Queue(maxsize=600)
     overflows = 0
@@ -237,13 +269,20 @@ def run_live(cfg: Config, simulate: Path | None = None, web: bool | None = None)
         import sounddevice as sd
 
         try:
-            source = sd.query_devices(device, "input")["name"]
-        except Exception:  # noqa: BLE001 - the stream below reports the real error
-            source = str(device)
+            info = sd.query_devices(device, "input")
+        except Exception:  # noqa: BLE001 - not an input device (indexes shift when devices are plugged in)
+            info = None
+        if device is not None and (info is None or info["max_input_channels"] < ch):
+            fallback = sd.query_devices(None, "input")
+            log.warning("Audio device %r is not a usable input (%s); using the default input '%s' instead. "
+                        "Set audio.device to part of the mic's name (see `bark devices`) to make it stable.",
+                        device, info["name"] if info else "not found", fallback["name"])
+            device, info = None, fallback
+        source = info["name"] if info else str(device)
     down = Downsampler(sr // SR, ch)
     log.info("Listening on %s (%d Hz, %d ch). Log: %s", source, sr, ch, db_path)
     cleanup_clips(cfg)
-    last_cleanup = last_status = time.time()
+    last_cleanup = last_status = last_sound_flush = time.time()
     model_path = cfg.path("identification", "model_path")
     model_mtime = model_path.stat().st_mtime if model_path.exists() else 0
 
@@ -251,7 +290,8 @@ def run_live(cfg: Config, simulate: Path | None = None, web: bool | None = None)
         live.set_status(source=source, samplerate=sr, channels=ch, method=cfg["detection"]["method"],
                         min_level_db=float(cfg["detection"]["min_level_db"]),
                         score_threshold=float(cfg["detection"]["score_threshold"]),
-                        model=det.identifier is not None, mic_silent=False, overflows=0)
+                        model=det.identifier is not None, mic_silent=False, overflows=0,
+                        paused=False, paused_since=None, resume_at=None)
         webserver.start_in_background(cfg, live)
 
     if not simulate:
@@ -267,10 +307,42 @@ def run_live(cfg: Config, simulate: Path | None = None, web: bool | None = None)
     else:
         stream = sd.InputStream(device=device, channels=ch, samplerate=sr, dtype="float32",
                                 blocksize=int(sr * 0.1), callback=callback)
+    paused = False
     with stream:
         while not stop.is_set():
+            if live:
+                want_pause, resume_at = live.pause_state()
+                if want_pause != paused or (paused and resume_at != live.status.get("resume_at")):
+                    if want_pause and not paused:
+                        # Close the current episode and sound events now, and release the microphone.
+                        det.flush()
+                        flush_sounds()
+                        if not simulate:
+                            stream.stop()
+                        log.info("Listening paused from the dashboard%s.", f" until {datetime.fromtimestamp(resume_at):%H:%M}"
+                                 if resume_at else "")
+                        live.set_status(paused=True, paused_since=time.time(), resume_at=resume_at, mic_silent=False)
+                    elif want_pause:  # only the resume time changed
+                        live.set_status(resume_at=resume_at)
+                    else:
+                        # Start afresh: no audio from before the pause in the next clip's pre-roll.
+                        det, down = new_detector(), Downsampler(sr // SR, ch)
+                        while not q.empty():
+                            q.get_nowait()
+                        silent_since = time.time()
+                        if not simulate:
+                            stream.start()
+                        log.info("Listening resumed.")
+                        live.set_status(paused=False, paused_since=None, resume_at=None)
+                    paused = want_pause
+                if paused:
+                    while not q.empty():  # the simulation keeps feeding: drop it
+                        q.get_nowait()
+                    if stop.wait(0.25):
+                        break
+                    continue
             try:
-                block, t = q.get(timeout=1)
+                block, t = q.get(timeout=0.5)
             except queue.Empty:
                 continue
             det.feed(down.process(block), t)
@@ -295,6 +367,9 @@ def run_live(cfg: Config, simulate: Path | None = None, web: bool | None = None)
                 log.info("Reloaded dog identification model.")
 
             now = time.time()
+            if now - last_sound_flush > 5:
+                flush_sounds()
+                last_sound_flush = now
             if now - last_status > 600:
                 s = det.last_status
                 log.info("alive: level %.1f dB(A), last top sound: %s%s", s.get("level", 0), s.get("top", "?"),
@@ -312,6 +387,7 @@ def run_live(cfg: Config, simulate: Path | None = None, web: bool | None = None)
                 cleanup_clips(cfg)
                 last_cleanup = now
     det.flush()
+    flush_sounds()
     log.info("Stopped.")
 
 
@@ -332,7 +408,9 @@ def analyse_file(cfg: Config, path: Path, start: datetime | None, write_log: boo
             logbook.append(db_path, row)
         _print_row(row)
 
-    det = Detector(cfg, on_episode, save_clips=write_log and cfg["storage"]["save_clips"])
+    sounds: list[dict] = []
+    det = Detector(cfg, on_episode, save_clips=write_log and cfg["storage"]["save_clips"],
+                   on_sound=sounds.append if write_log and cfg["storage"]["record_sounds"] else None)
     step = SR // 10
     for i in range(0, len(audio), step):
         blk = audio[i:i + step]
@@ -341,4 +419,7 @@ def analyse_file(cfg: Config, path: Path, start: datetime | None, write_log: boo
     det.feed(np.zeros((det.merge_gap + det.postroll + SR, want), dtype=np.float32),
              t0 + len(audio) / SR + (det.merge_gap + det.postroll + SR) / SR)
     det.flush()
+    if sounds:
+        logbook.append_sounds(db_path, sounds)
+        log.info("Logged %d sound events.", len(sounds))
     return rows

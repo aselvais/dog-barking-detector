@@ -370,9 +370,11 @@ The detector prints the exact addresses when it starts
 
 | Tab | What it shows |
 |---|---|
-| **Live** | The sound level right now, "Barking" or "Quiet", today's count per dog and the last bark. Two charts cover the last 10 minutes: the sound level and the dog score (how sure the detector is that it hears a dog), with barking episodes shaded. Below them are the latest events. Everything updates every half second. A red banner appears if the microphone delivers silence. |
-| **Log** | Every event, filtered by dates, dog, minimum loudness, night only or not labelled yet, and sorted by time, loudness, length or number of barks. **▶** plays the clip. The **Label** column sets the right dog, and **Train dog model** retrains on your labels and re-identifies the whole log. The running detector picks up the new model straight away. **Export CSV** saves the filtered list. |
-| **Reports** | For today, 7, 30 or 90 days, all time or your own dates, in events, barks or minutes of barking. Shows a summary per dog (including night-time barking and the loudest level), a chart per day (per week for long periods), a chart by time of day with night hours shaded, a weekday × hour map, and the 10 loudest and 10 longest events. **Print / PDF** gives a clean printout to hand over. |
+| **Live** | The sound level right now, "Barking" or "Quiet", today's count per dog and the last bark. Two charts cover the last 10 minutes: the sound level and the dog score (how sure the detector is that it hears a dog), with barking episodes shaded. A third chart, **What the microphone hears**, shows the main sound of every moment (dogs, people, traffic, birds, music, wind, household, background) as coloured lanes. Below them are the latest bark events and the latest sounds. Everything updates every half second. A red banner appears if the microphone delivers silence. **Stop listening** (at the top) pauses detection until you start it again, or for 15 minutes, 1 hour or 4 hours, so you can play clips without the microphone logging them; nothing is recorded meanwhile, and restarting `bark run` always listens again. |
+| **Day** | One day at a time (← → or pick a date), in barks, events or seconds of barking: totals, the busiest hour and minute, barks **per hour**, barks **per minute** over the whole day, and barks per minute for one hour (click an hour in either chart to zoom in). Below: every kind of sound heard that day, per hour, and the most heard sounds. |
+| **Log** | **Bark events** / **All sounds** switch at the top. Every event, filtered by dates, dog, minimum loudness, night only or not labelled yet, and sorted by time, loudness, length or number of barks. **▶** plays the clip. The **Label** column sets the right dog, and **Train dog model** retrains on your labels and re-identifies the whole log. The running detector picks up the new model straight away. **Export CSV** saves the filtered list. **All sounds** lists every sound the classifier heard (filter by date, kind, name or loudness), also exportable. |
+| **Reports** | For today, 7, 30 or 90 days, all time or your own dates, in events, barks or minutes of barking. Shows a summary per dog (including night-time barking and the loudest level), a chart per day (per week for long periods), a chart by time of day with night hours shaded, a weekday × hour map, the 10 loudest and 10 longest events, and all sounds per day and by time of day with a table of every sound type heard. **Print / PDF** gives a clean printout to hand over. |
+| **Data** | Download a **full backup** (.zip with the database, clips and dog model), the database alone (.db) or CSV files of the bark events, sounds and labels. **Upload** a backup, .db or CSV from another machine to merge it into this log (see [17.5](#175-moving-from-the-mac-to-a-pi-later)). |
 
 Settings, in `config.yaml`:
 
@@ -416,6 +418,12 @@ Everything is in the SQLite file **`data/barks.db`**. It has:
 
 * **`episodes`**: one row per barking episode (columns below).
 * **`labels`**: the dog you picked for each clip with `bark label`.
+* **`sound_events`**: every sound loud enough to analyse, not only barks: when, how long,
+  the main sound as named by YAMNet (`sound`, e.g. `Speech`, `Car`, `Bird`, `Dog`), its
+  broad `category` (`dog`, `people`, `vehicles`, `animals`, `music`, `weather`, `things`,
+  `background`), `peak_dba`, `avg_dba` and the highest `max_dog_score`. Consecutive
+  half-second windows with the same main sound make one row. No audio is kept for these;
+  turn it off with `storage: record_sounds: false`.
 * **`daily_summary`** (a view): per day and dog, the number of episodes, barks, minutes
   of barking, night episodes, max and average dB(A).
 * **`hourly_summary`** (a view): per hour of the day and dog.
@@ -500,6 +508,9 @@ bark export barks.csv                     # every episode
 bark export barks-dec.csv --since 2026-12-01
 ```
 
+The dashboard's **Data** tab downloads the same files with one click, and also the
+whole database (`.db`) or a full backup (`.zip`).
+
 To reach the files from Windows/Mac without the terminal you can use an SFTP app
 (WinSCP, Cyberduck, FileZilla) to `barkpi.local` with your Pi username and password.
 
@@ -522,7 +533,8 @@ All settings are in `config.yaml` (every option with its default is listed in
 * **Disk space:** clips use ~30 KB per second of barking (mono). Clips older than
   `keep_clips_days` (60) are deleted automatically, except the ones you labelled.
   The database is never trimmed. Check space with `df -h`.
-* **Back up** `data/` now and then (e.g. `scp -r` or copy to a USB stick).
+* **Back up** now and then: **Full backup** in the dashboard's Data tab, `bark backup`
+  (writes `bark-backup_<date>.zip`), or copy `data/` (e.g. `scp -r` or a USB stick).
 * **Correct time** matters for the log. The Pi sets its clock from the internet (NTP)
   at boot; keep it on the network. Check with `timedatectl`. (Without internet the
   Pi 4 has no clock battery; a Pi 5 can take a small RTC battery.)
@@ -552,7 +564,9 @@ All settings are in `config.yaml` (every option with its default is listed in
 *This is general information, not legal advice. Check the rules where you live.*
 
 * The system records sound around your home. It keeps **only short clips when a dog
-  is detected**, never continuous audio, and everything stays on the Pi. Point the
+  is detected**, never continuous audio, and everything stays on the Pi. The
+  `sound_events` table only holds the *type* of other sounds (e.g. "Speech") with time
+  and loudness, never what was said; turn it off with `record_sounds: false`. Point the
   microphones at the yards where the dogs are, not at neighbours' windows, and set
   `save_clips: false` if you don't want any audio kept (dog identification then can't
   be trained).
@@ -736,7 +750,21 @@ bark import-labels ~/labelled.db && bark train           # on the Pi
 ### 17.5 Moving from the Mac to a Pi later
 
 Everything you collect is in `data/`: the log, the clips, your labels and the trained
-dog model. Copy that folder into the project folder on the Pi. Re-run the calibration
+dog model. The easiest way to take it along:
+
+1. On the Mac, open the dashboard's **Data** tab and click **Full backup (.zip)**
+   (or run `bark backup`).
+2. On the Pi, once it runs, open **http://barkpi.local:8080/#data**, choose that file
+   under **Upload** and click **Upload and merge** (or copy the .zip over and run
+   `bark import bark-backup_….zip`).
+
+The backup is **merged** into the Pi's log: what the Pi already recorded is kept, rows
+that are already there are skipped (uploading twice is harmless), labels set on the Pi
+win, and the dog model is only copied if the Pi has none yet. A `.db` file or the CSV
+exports can be uploaded the same way, but they carry no audio clips or dog model.
+
+Alternatively copy the `data/` folder into the project folder on the Pi before its first
+start. Either way, re-run the calibration
 on the Pi, because the microphone is different. The dog model keeps working, but
 re-check its accuracy after a few days. If it trained on one microphone and the Pi
 uses two (`channels: 2`), run `bark train` again on the Pi.
@@ -754,7 +782,7 @@ dog-barking-detector/
 │   ├── barkdetector.service  systemd service template (Pi)
 │   └── com.barkdetector.plist  login agent template (Mac)
 ├── barkdetector/           the program (python -m barkdetector …)
-│   ├── __main__.py         command line: run, web, devices, mic-test, calibrate, analyze, label, train, reidentify, report, query, export
+│   ├── __main__.py         command line: run, web, devices, mic-test, calibrate, analyze, label, train, reidentify, report, query, export, backup, import
 │   ├── config.py           all settings and their defaults
 │   ├── audio.py            resampling, A-weighted dB, WAV files
 │   ├── classifier.py       YAMNet dog detection (TensorFlow Lite)

@@ -50,6 +50,12 @@ def main(argv: list[str] | None = None) -> None:
     il = sub.add_parser("import-labels", help="copy labels from another barks.db (e.g. labelled on a laptop)")
     il.add_argument("db", help="the other barks.db file")
 
+    b = sub.add_parser("backup", help="save the log, clips and dog model to a .zip (or just the database to a .db)")
+    b.add_argument("out", nargs="?", help="default: bark-backup_<date>.zip")
+
+    im = sub.add_parser("import", help="merge a backup .zip, barks.db or CSV export into this log")
+    im.add_argument("file")
+
     q = sub.add_parser("query", help="run an SQL query on the bark database")
     q.add_argument("sql", help='e.g. "SELECT * FROM daily_summary"')
     q.add_argument("--csv", help="write the result to this CSV file instead of printing it")
@@ -101,6 +107,10 @@ def main(argv: list[str] | None = None) -> None:
         tools.reidentify(cfg)
     elif a.cmd == "import-labels":
         tools.import_labels(cfg, a.db)
+    elif a.cmd == "backup":
+        tools.backup(cfg, a.out)
+    elif a.cmd == "import":
+        tools.import_data(cfg, a.file)
     elif a.cmd == "query":
         tools.query(cfg, a.sql, a.csv)
     elif a.cmd == "export":

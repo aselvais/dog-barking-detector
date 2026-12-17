@@ -16,6 +16,9 @@
   --dog-1: #257de0; --dog-2: #f47230; --dog-3: #00b894; --dog-4: #f2a600;
   --unknown: #a3a3a3;
   --line: #257de0;
+  /* Sound categories, fixed order (same categorical slots), background = neutral Other */
+  --cat-dog: #257de0; --cat-people: #f47230; --cat-vehicles: #00b894; --cat-animals: #f2a600;
+  --cat-music: #ee7fac; --cat-weather: #008a17; --cat-things: #6a4ce2; --cat-background: #a3a3a3;
   /* Sequential (heatmap), blue 100 -> 700 */
   --seq-0: #f2f2f2;
   --seq-1: #cce3fd; --seq-2: #9dc8f7; --seq-3: #6aabf1; --seq-4: #338ced;
@@ -43,6 +46,8 @@
     --dog-1: #338ced; --dog-2: #e76624; --dog-3: #00a888; --dog-4: #d28e05;
     --unknown: #6b6b6b;
     --line: #338ced;
+    --cat-dog: #338ced; --cat-people: #e76624; --cat-vehicles: #00a888; --cat-animals: #d28e05;
+    --cat-music: #e24d8b; --cat-weather: #0aac23; --cat-things: #9887ef; --cat-background: #6b6b6b;
     --seq-0: #232323;
     --seq-1: #0e3d7e; --seq-2: #1757ac; --seq-3: #2370cd; --seq-4: #257de0;
     --seq-5: #519ced; --seq-6: #84b9f3; --seq-7: #b6d5f8;
@@ -76,6 +81,14 @@ a { color: var(--accent); }
 .tabs a.active { background: var(--surface-2); color: var(--ink); }
 
 main { max-width: 1200px; margin: 0 auto; padding: 20px; }
+
+/* ---------------------------------------------------------------- listen on/off */
+.listen-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 16px; margin-bottom: 12px; }
+.listen-bar.paused { border-color: var(--warning); box-shadow: inset 4px 0 0 var(--warning); }
+.listen-text { font-size: 13.5px; }
+.listen-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.pill.paused .dot { background: var(--warning); }
 
 /* ---------------------------------------------------------------- tiles & cards */
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 12px; }
@@ -160,8 +173,8 @@ input.num { width: 80px; }
 button, .button { border-radius: 7px; padding: 6px 12px; cursor: pointer; border: 1px solid var(--axis); background: var(--surface); text-decoration: none; display: inline-block; }
 button.ghost, .button.ghost { border-color: var(--border); }
 button:hover, .button:hover { background: var(--surface-2); }
-button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-button.primary:hover { filter: brightness(1.08); background: var(--accent); }
+button.primary, .button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.primary:hover, .button.primary:hover { filter: brightness(1.08); background: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
 .seg { display: inline-flex; border: 1px solid var(--axis); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; border-right: 1px solid var(--grid); padding: 6px 11px; }
@@ -175,6 +188,17 @@ select.label-select { padding: 3px 6px; font-size: 12.5px; }
 pre#train-out { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; white-space: pre-wrap; margin: 12px 0 0; }
 
 .print-title { display: none; }
+.hint { font-size: 12.5px; margin: 6px 0 0; }
+.data-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 4px; }
+#import-progress { width: 100%; margin-top: 10px; }
+.import-out { margin: 10px 0 0; font-size: 13.5px; }
+.import-out.bad { color: var(--critical); }
+.daynav { display: flex; align-items: flex-end; gap: 6px; }
+.log-mode { margin-bottom: 12px; background: var(--surface); }
+input[type=search] { background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; padding: 5px 8px; }
+input.txt { width: 150px; }
+.chart .sel { fill: var(--ink); opacity: .06; }
+.chart .lane-label { fill: var(--ink-2); font-size: 11.5px; }
 
 @media (max-width: 600px) {
   main { padding: 12px; }
@@ -185,7 +209,7 @@ pre#train-out { background: var(--surface-2); border-radius: 8px; padding: 10px 
 @media print {
   :root { color-scheme: light; }
   body { background: #fff; }
-  .top, .filters, details summary, .play, #train-card, .pager, .link { display: none !important; }
+  .top, .filters, details summary, .play, #train-card, .pager, .link, .hint, .log-mode { display: none !important; }
   details > .table-wrap { display: block; }
   .card, .tile { break-inside: avoid; border-color: #ccc; }
   .print-title { display: block; font-size: 18px; font-weight: 600; margin-bottom: 12px; }

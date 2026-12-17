@@ -46,6 +46,12 @@ class YamnetDetector:
         self.dog_idx = [i for i, n in enumerate(names) if n.lower() in wanted]
         if not self.dog_idx:
             raise ValueError(f"None of {dog_classes} found in {class_map_path}")
+        from .sounds import category_map
+
+        self.categories = category_map(names, dog_classes)
+
+    def category(self, name: str) -> str:
+        return self.categories.get(name, "background")
 
     def scores(self, window: np.ndarray) -> np.ndarray:
         x = np.zeros(WINDOW, dtype=np.float32)
@@ -69,3 +75,6 @@ class EnergyDetector:
 
     def dog_score(self, window: np.ndarray, level_db: float = 0.0) -> tuple[float, str]:
         return (1.0 if level_db >= self.threshold_db else 0.0), "loud"
+
+    def category(self, name: str) -> str:
+        return "background"

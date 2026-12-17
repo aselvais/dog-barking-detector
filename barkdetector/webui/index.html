@@ -15,8 +15,10 @@
   </div>
   <nav class="tabs" role="tablist">
     <a href="#live" role="tab" data-tab="live">Live</a>
+    <a href="#day" role="tab" data-tab="day">Day</a>
     <a href="#log" role="tab" data-tab="log">Log</a>
     <a href="#reports" role="tab" data-tab="reports">Reports</a>
+    <a href="#data" role="tab" data-tab="data">Data</a>
   </nav>
 </header>
 
@@ -31,6 +33,19 @@
       <span class="icon" aria-hidden="true">!</span>
       <div><strong>The microphone delivers pure silence.</strong> On a Mac, give the app you run <code>bark</code> in
         access in System Settings › Privacy &amp; Security › Microphone, then restart it. Check with <code>bark mic-test</code>.</div>
+    </div>
+
+    <div class="listen-bar" id="listen-bar">
+      <div class="listen-text"><strong id="listen-state">Listening</strong> <span class="muted" id="listen-sub"></span></div>
+      <div class="listen-controls">
+        <label id="pause-for-label">Stop <select id="pause-for">
+          <option value="">until I start again</option>
+          <option value="15">for 15 minutes</option>
+          <option value="60">for 1 hour</option>
+          <option value="240">for 4 hours</option>
+        </select></label>
+        <button type="button" id="listen-btn">Stop listening</button>
+      </div>
     </div>
 
     <div class="tiles" id="live-tiles">
@@ -69,15 +84,78 @@
       </div>
       <div class="chart" id="score-chart"></div>
     </div>
+    <div class="card" id="sounds-live-card">
+      <div class="card-head">
+        <h2>What the microphone hears <span class="muted">· main sound, last 10 minutes</span></h2>
+        <div class="legend" id="lane-legend"></div>
+      </div>
+      <div class="chart" id="lane-chart"></div>
+    </div>
     <div class="card">
       <div class="card-head"><h2>Latest events</h2><a href="#log" class="link">Full log →</a></div>
       <div class="table-wrap"><table class="data" id="recent-table"></table></div>
     </div>
+    <div class="card" id="recent-sounds-card">
+      <div class="card-head"><h2>Latest sounds</h2><a href="#log/sounds" class="link">All sounds →</a></div>
+      <div class="table-wrap"><table class="data" id="recent-sounds-table"></table></div>
+    </div>
     <p class="foot muted" id="live-foot"></p>
+  </section>
+
+  <!-- ============================================================ DAY -->
+  <section id="tab-day" class="tab" hidden>
+    <div class="filters" id="day-filters">
+      <div class="daynav">
+        <button type="button" class="ghost" id="day-prev" aria-label="Previous day">←</button>
+        <label>Day <input type="date" id="day-date"></label>
+        <button type="button" class="ghost" id="day-next" aria-label="Next day">→</button>
+        <button type="button" class="ghost" id="day-today">Today</button>
+      </div>
+      <div class="seg" id="day-metric" role="group" aria-label="Measure">
+        <button data-metric="barks">Barks</button><button data-metric="episodes">Events</button>
+        <button data-metric="seconds">Seconds</button>
+      </div>
+    </div>
+    <div class="print-title" id="day-title"></div>
+    <div class="tiles" id="day-tiles"></div>
+
+    <div class="card">
+      <div class="card-head"><h2 id="dh-title">Barks per hour</h2><div class="legend" id="dh-legend"></div></div>
+      <div class="chart" id="dh-chart"></div>
+      <p class="hint muted">Click an hour to see it minute by minute below.</p>
+      <details><summary>Show as table</summary><div class="table-wrap"><table class="data" id="dh-table"></table></div></details>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2 id="dm-title">Barks per minute · whole day</h2><div class="legend" id="dm-legend"></div></div>
+      <div class="chart" id="dm-chart"></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2 id="dhm-title">Barks per minute</h2>
+        <div class="pager"><button class="ghost" id="hour-prev">← Hour</button><button class="ghost" id="hour-next">Hour →</button></div>
+      </div>
+      <div class="chart" id="dhm-chart"></div>
+      <details><summary>Show as table</summary><div class="table-wrap"><table class="data" id="dhm-table"></table></div></details>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>All sounds per hour <span class="muted">· minutes</span></h2><div class="legend" id="ds-legend"></div></div>
+        <div class="chart" id="ds-chart"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Most heard sounds</h2><a href="#log/sounds" class="link" id="day-sounds-link">All sounds →</a></div>
+        <div class="table-wrap"><table class="data" id="ds-table"></table></div>
+      </div>
+    </div>
+    <p class="foot muted" id="day-foot"></p>
   </section>
 
   <!-- ============================================================ LOG -->
   <section id="tab-log" class="tab" hidden>
+    <div class="seg log-mode" id="log-mode" role="group" aria-label="Log">
+      <button data-mode="barks">Bark events</button><button data-mode="sounds">All sounds</button>
+    </div>
+    <div id="log-barks">
     <form class="filters" id="log-filters">
       <label>From <input type="date" name="from"></label>
       <label>To <input type="date" name="to"></label>
@@ -111,6 +189,27 @@
         <button id="train-btn" class="primary">Train dog model</button>
       </div>
       <pre id="train-out" hidden></pre>
+    </div>
+    </div>
+
+    <div id="log-sounds" hidden>
+      <form class="filters" id="snd-filters">
+        <label>From <input type="date" name="from"></label>
+        <label>To <input type="date" name="to"></label>
+        <label>Kind <select name="category" id="snd-cat"></select></label>
+        <label>Sound <input type="search" name="sound" placeholder="e.g. Speech, Car" class="txt"></label>
+        <label>Peak ≥ <input type="number" name="min_db" min="0" max="140" step="1" placeholder="dB" class="num"></label>
+        <button type="button" class="ghost" id="snd-reset">Reset</button>
+        <a class="button ghost" id="snd-export" href="#">Export CSV</a>
+      </form>
+      <div class="card">
+        <div class="card-head">
+          <h2 id="snd-count">Sounds</h2>
+          <div class="pager"><button class="ghost" id="snd-prev">← Newer</button><span id="snd-page"></span><button class="ghost" id="snd-next">Older →</button></div>
+        </div>
+        <p class="muted hint">Every sound loud enough to analyse, as named by the AI sound classifier. Only the type, time and loudness are stored, no audio.</p>
+        <div class="table-wrap"><table class="data" id="snd-table"></table></div>
+      </div>
     </div>
   </section>
 
@@ -151,6 +250,20 @@
         <div class="chart" id="heat-chart"></div>
       </div>
     </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2 id="sd-title">All sounds per day</h2><div class="legend" id="sd-legend"></div></div>
+        <div class="chart" id="sd-chart"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2 id="sh-title">All sounds by time of day</h2><div class="legend" id="sh-legend"></div></div>
+        <div class="chart" id="sh-chart"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Sound types heard</h2><a class="button ghost" id="snd-rep-export" href="#">Export CSV</a></div>
+      <div class="table-wrap"><table class="data" id="sound-types-table"></table></div>
+    </div>
     <div class="card">
       <div class="card-head"><h2>Loudest events</h2></div>
       <div class="table-wrap"><table class="data" id="loudest-table"></table></div>
@@ -160,6 +273,40 @@
       <div class="table-wrap"><table class="data" id="longest-table"></table></div>
     </div>
     <p class="foot muted" id="rep-foot"></p>
+  </section>
+
+  <!-- ============================================================ DATA -->
+  <section id="tab-data" class="tab" hidden>
+    <div class="tiles" id="data-tiles"></div>
+
+    <div class="card">
+      <div class="card-head"><h2>Download</h2></div>
+      <p class="muted">To move to another machine (e.g. from your Mac to the Raspberry Pi), download a
+        <b>full backup</b> here and upload it in the dashboard on the other machine.</p>
+      <div class="data-actions">
+        <a class="button primary" href="/api/backup.zip" download>Full backup (.zip)</a>
+        <a class="button ghost" href="/api/backup.db" download>Database only (.db)</a>
+        <a class="button ghost" href="/api/export.csv" download>Bark events (CSV)</a>
+        <a class="button ghost" href="/api/sounds.csv" download>All sounds (CSV)</a>
+        <a class="button ghost" href="/api/labels.csv" download>Labels (CSV)</a>
+      </div>
+      <p class="hint muted">The full backup holds the database, the audio clips and the trained dog model.
+        The database file opens in any SQLite app; CSV files open in Excel or Numbers.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Upload</h2></div>
+      <p class="muted">Add data from a full backup, a database file or one of the CSV exports above. It is
+        <b>merged</b> with what is here: events already in this log are skipped, so uploading the same file twice is harmless,
+        and labels you set here are kept. Audio clips and the dog model only come with a full backup.</p>
+      <div class="data-actions">
+        <input type="file" id="import-file" accept=".zip,.db,.sqlite,.sqlite3,.csv">
+        <button class="primary" id="import-btn" disabled>Upload and merge</button>
+      </div>
+      <progress id="import-progress" max="1" value="0" hidden></progress>
+      <p id="import-out" class="import-out" role="status" hidden></p>
+    </div>
+    <p class="foot muted">Same from the command line: <code>bark backup</code> and <code>bark import FILE</code>.</p>
   </section>
 </main>
 

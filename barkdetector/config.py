@@ -66,6 +66,9 @@ DEFAULTS: dict = {
         "save_clips": True,
         # Delete clips older than this many days (0 = keep forever). The log itself is kept.
         "keep_clips_days": 60,
+        # Also log every other sound heard (speech, traffic, birds...) in the sound_events
+        # table: the type of sound, when, how long and how loud. No audio is kept.
+        "record_sounds": True,
     },
     "web": {
         # Web dashboard, served by `bark run` (and `bark web`): http://<this computer>:8080

@@ -8,8 +8,9 @@ import sqlite3
 import subprocess
 import sys
 import time
+import zipfile
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -230,6 +231,33 @@ def import_labels(cfg: Config, other: str) -> None:
         sys.exit(f"{other} not found")
     n = logbook.import_labels(cfg.path("storage", "db_path"), Path(other))
     print(f"Imported {n} labels. Now run:  bark train")
+
+
+def backup(cfg: Config, out: str | None) -> None:
+    out = out or f"bark-backup_{datetime.now():%Y-%m-%d_%H-%M}.zip"
+    db = cfg.path("storage", "db_path")
+    if out.endswith(".zip"):
+        logbook.write_backup_zip(db, cfg.path("storage", "clips_dir"), cfg.path("identification", "model_path"), Path(out))
+        print(f"Backup (log, clips and dog model) written to {out}")
+    else:
+        logbook.snapshot(db, Path(out))
+        print(f"Database copied to {out}")
+
+
+def import_data(cfg: Config, path: str) -> None:
+    if not Path(path).exists():
+        sys.exit(f"{path} not found")
+    try:
+        r = logbook.import_file(cfg.path("storage", "db_path"), Path(path),
+                                cfg.path("storage", "clips_dir"), cfg.path("identification", "model_path"))
+    except (ValueError, KeyError, zipfile.BadZipFile, sqlite3.DatabaseError, UnicodeDecodeError) as e:
+        sys.exit(f"Can't import {path}: {e}")
+    parts = [f"{r['episodes']} bark events", f"{r['sounds']} sounds", f"{r['labels']} labels"]
+    if "clips" in r:
+        parts.append(f"{r['clips']} clips")
+    print("Added " + ", ".join(parts) + " (rows already here were skipped).")
+    if r.get("model"):
+        print("The dog model was copied too. Restart `bark run` to use it.")
 
 
 # ---------------------------------------------------------------------- query / export
